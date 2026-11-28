@@ -11,11 +11,14 @@
     "demo": "vite build && DEMO=1 STORAGE_DIR=storage-demo PORT=3001 node --disable-warning=ExperimentalWarning server/index.js",
     "dev": "vite build && node --disable-warning=ExperimentalWarning server/index.js"
   },
-  "engines": { "node": ">=22.13" },
+  "engines": {
+    "node": ">=22.13"
+  },
   "dependencies": {
     "cookie-parser": "^1.4.7",
     "express": "^5.1.0",
     "geoip-lite": "^1.4.10",
+    "grammy": "^1.48.0",
     "ua-parser-js": "^1.0.40"
   },
   "devDependencies": {

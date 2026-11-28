@@ -129,6 +129,7 @@ export function describe(e) {
     case 'blocked_shortcut': return `Blocked shortcut ${d.combo}`;
     case 'context_menu': return 'Right-clicked (menu blocked)';
     case 'error': return `Playback error (${d.detail || d.kind})`;
+    case 'quality': return `Quality ${d.to < d.from ? 'dropped' : 'went up'} ${d.from}p → ${d.to}p${d.auto ? ' (automatic)' : ' (picked by viewer)'}`;
     case 'close': return `Left the page${d.watchedTo != null ? ` (furthest point ${clock(d.watchedTo)})` : ''}`;
     default: return e.type;
   }
@@ -144,5 +145,5 @@ export const TYPE_LABEL = {
   buffering: 'Buffering', rate: 'Speed', volume: 'Volume', fullscreen_on: 'Full screen', fullscreen_off: 'Exit full screen',
   tab_hidden: 'Left tab', tab_visible: 'Back to tab', window_blur: 'Lost focus', window_focus: 'Focused',
   possible_screenshot: 'Screenshot?', download_attempt: 'Download attempt', devtools_suspected: 'Dev tools',
-  watermark_tamper: 'Watermark tamper', blocked_shortcut: 'Blocked key', context_menu: 'Right-click', error: 'Error', close: 'Left page',
+  watermark_tamper: 'Watermark tamper', blocked_shortcut: 'Blocked key', context_menu: 'Right-click', error: 'Error', close: 'Left page', quality: 'Quality',
 };

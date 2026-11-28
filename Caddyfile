@@ -1,5 +1,16 @@
 # Caddy gets a free HTTPS certificate for your domain automatically.
 {$DOMAIN} {
-	encode gzip
+	# Compress pages and scripts only. Video chunks are already compressed, and the
+	# dashboard's live stream (text/event-stream) must not be buffered.
+	encode gzip {
+		match {
+			header Content-Type text/html*
+			header Content-Type text/css*
+			header Content-Type text/javascript*
+			header Content-Type application/javascript*
+			header Content-Type application/json*
+			header Content-Type image/svg+xml*
+		}
+	}
 	reverse_proxy app:3000
 }

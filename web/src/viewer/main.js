@@ -25,8 +25,15 @@ function track(type, data) {
   if (queue.length >= 40) flush();
 }
 
+let quality = null;      // height currently playing, e.g. 1080
+let buffering = false;
+const stateNow = () => (document.visibilityState === 'hidden' ? 'hidden' : video.ended ? 'ended' : buffering && !video.paused ? 'buffering' : video.paused ? 'paused' : 'playing');
+
 function payload() {
-  const p = { sid: sess.sid, ev: queue.splice(0), w: watch, wt: Math.round(watchTime * 100) / 100, mp: maxPos, pos: video.currentTime, playing: !video.paused };
+  const p = {
+    sid: sess.sid, ev: queue.splice(0), w: watch, wt: Math.round(watchTime * 100) / 100, mp: maxPos, pos: video.currentTime,
+    playing: !video.paused, st: stateNow(), q: quality, rate: video.playbackRate,
+  };
   watch = {}; watchTime = 0;
   return JSON.stringify(p);
 }
@@ -37,7 +44,13 @@ function flush(useBeacon = false) {
   if (useBeacon && navigator.sendBeacon) navigator.sendBeacon('/api/t', new Blob([body], { type: 'text/plain' }));
   else fetch('/api/t', { method: 'POST', body, keepalive: true, headers: { 'Content-Type': 'text/plain' } }).catch(() => {});
 }
-setInterval(() => { if (sess && (queue.length || Object.keys(watch).length || document.visibilityState === 'visible')) flush(); }, 8000);
+// Report every 3 s while playing (the admin sees it live), every 10 s otherwise.
+let lastFlush = 0;
+setInterval(() => {
+  if (!sess) return;
+  const every = !video.paused ? 3000 : 10000;
+  if (Date.now() - lastFlush >= every && (queue.length || Object.keys(watch).length || document.visibilityState === 'visible')) { lastFlush = Date.now(); flush(); }
+}, 1000);
 
 // Count every second of the video that actually plays (not skipped by seeking).
 video.addEventListener('timeupdate', () => {
@@ -76,8 +89,11 @@ video.addEventListener('seeked', () => {
   }
 });
 video.addEventListener('ratechange', () => track('rate', { rate: video.playbackRate }));
-video.addEventListener('waiting', () => { $('spinner').hidden = false; if (started && !video.seeking) track('buffering'); });
-video.addEventListener('playing', () => { $('spinner').hidden = true; });
+video.addEventListener('waiting', () => { buffering = true; $('spinner').hidden = false; if (started && !video.seeking) track('buffering'); });
+video.addEventListener('playing', () => { buffering = false; $('spinner').hidden = true; });
+// Play/pause changes are sent right away so the live view reacts instantly.
+video.addEventListener('play', () => setTimeout(() => sess && flush(), 300));
+video.addEventListener('pause', () => setTimeout(() => sess && flush(), 300));
 video.addEventListener('canplay', () => { $('spinner').hidden = true; });
 let volTimer;
 video.addEventListener('volumechange', () => {
@@ -214,13 +230,40 @@ $('muteBtn').onclick = () => { video.muted = !video.muted; };
 $('volume').oninput = (e) => { video.volume = Number(e.target.value); video.muted = video.volume === 0; };
 
 const speedMenu = $('speedMenu');
-$('speedBtn').onclick = () => { speedMenu.hidden = !speedMenu.hidden; };
+$('speedBtn').onclick = () => { speedMenu.hidden = !speedMenu.hidden; qualityMenu.hidden = true; };
 speedMenu.querySelectorAll('button').forEach((b) => (b.onclick = () => {
   video.playbackRate = Number(b.dataset.rate);
   $('speedBtn').textContent = `${b.dataset.rate}×`;
   speedMenu.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
   speedMenu.hidden = true;
 }));
+
+// Quality menu: Auto (default) or a fixed quality.
+const qualityMenu = $('qualityMenu');
+const label = (h) => (h >= 2160 ? '4K' : h >= 1440 ? '1440p' : `${h}p`);
+function updateQualityLabel(hls) {
+  $('qualityBtn').textContent = hls.autoLevelEnabled ? `Auto${quality ? ` · ${label(quality)}` : ''}` : label(quality || 0);
+}
+function setupQualityMenu(hls) {
+  if (hls.levels.length < 2) return;
+  $('qualityWrap').hidden = false;
+  const opts = [{ i: -1, text: 'Auto' }, ...hls.levels.map((l, i) => ({ i, text: label(l.height) + (l.frameRate >= 50 ? '60' : '') })).reverse()];
+  qualityMenu.innerHTML = '';
+  for (const o of opts) {
+    const b = document.createElement('button');
+    b.textContent = o.text;
+    b.classList.toggle('on', o.i === -1);
+    b.onclick = () => {
+      hls.currentLevel = o.i; // -1 = automatic
+      qualityMenu.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
+      qualityMenu.hidden = true;
+      updateQualityLabel(hls);
+    };
+    qualityMenu.append(b);
+  }
+  updateQualityLabel(hls);
+}
+$('qualityBtn').onclick = () => { qualityMenu.hidden = !qualityMenu.hidden; speedMenu.hidden = true; };
 
 const toggleFs = () => (document.fullscreenElement ? document.exitFullscreen() : player.requestFullscreen?.().catch(() => {}));
 $('fsBtn').onclick = toggleFs;
@@ -317,14 +360,32 @@ async function start() {
       } catch {}
     }, 120_000);
     const hls = new Hls({
+      // Start at the best quality (4K if available); hls.js drops down automatically on slow connections.
+      abrEwmaDefaultEstimate: 25_000_000,
+      capLevelToPlayerSize: false,
       maxBufferLength: 30,
       maxMaxBufferLength: 60,
+      backBufferLength: 30,
       enableWorker: true,
       xhrSetup(xhr, url) {
         // Always use the freshest token, and add the header only this player sends.
         xhr.open('GET', url.replace(/([?&])t=[^&]*/, `$1t=${encodeURIComponent(token)}`), true);
         xhr.setRequestHeader('X-VT-S', sess.sid);
       },
+    });
+    hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
+      if (data.levels.length > 1) hls.startLevel = data.levels.length - 1;
+      setupQualityMenu(hls);
+    });
+    let qTimer;
+    hls.on(Hls.Events.LEVEL_SWITCHED, (_, data) => {
+      const h = hls.levels[data.level]?.height;
+      if (!h || h === quality) return;
+      const prev = quality;
+      quality = h;
+      updateQualityLabel(hls);
+      clearTimeout(qTimer);
+      if (prev) qTimer = setTimeout(() => track('quality', { from: prev, to: h, auto: hls.autoLevelEnabled }), 2500);
     });
     hls.on(Hls.Events.ERROR, (_, data) => {
       if (!data.fatal) return;

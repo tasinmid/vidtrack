@@ -8,12 +8,15 @@ import UAParser from 'ua-parser-js';
 import { config } from './config.js';
 import { db, tx } from './db.js';
 import { makeToken, readToken, uaHash } from './tokens.js';
-import { getVideo, getVideoBySlug, playlistFor, keyFor, segmentPath, resumePending } from './videos.js';
+import { getVideo, getVideoBySlug, topPlaylist, variantPlaylist, keyFor, segmentPath, resumePending } from './videos.js';
+import { bus } from './bus.js';
+import { startTelegram } from './telegram.js';
 import { adminRouter } from './admin.js';
 
 fs.mkdirSync(config.videosDir, { recursive: true });
 resumePending();
 if (config.demo) await (await import('./demo.js')).startDemo();
+startTelegram();
 
 const app = express();
 app.set('trust proxy', config.trustProxy);
@@ -92,6 +95,7 @@ app.post('/api/session', express.json({ limit: '16kb' }), (req, res) => {
       .run(sid, visitor.id, t, 'open', 0, JSON.stringify({ openIndex }));
   });
 
+  bus.emit('activity', { videoId: video.id, sessionId: sid, types: ['open'] });
   const ttl = mode === 'native' ? Math.ceil(video.duration) + 3600 : TOKEN_TTL;
   const token = makeToken({ sid, v: video.id, ua: uaHash(ua), m: mode }, ttl);
   res.json({ sid, visitorId: visitor.id, code: visitor.code, openIndex, token, duration: video.duration, ip,
@@ -110,7 +114,7 @@ app.post('/api/token', express.json({ limit: '2kb' }), (req, res) => {
 const EVENT_TYPES = new Set([
   'play', 'pause', 'seek', 'ended', 'replay', 'buffering', 'rate', 'volume', 'fullscreen_on', 'fullscreen_off',
   'tab_hidden', 'tab_visible', 'window_blur', 'window_focus', 'possible_screenshot', 'devtools_suspected',
-  'context_menu', 'blocked_shortcut', 'error', 'close', 'resume', 'watermark_tamper',
+  'context_menu', 'blocked_shortcut', 'error', 'close', 'resume', 'watermark_tamper', 'quality',
 ]);
 const COUNTERS = { play: 'plays', replay: 'replays', seek: 'seeks', ended: 'completions', possible_screenshot: 'screenshots' };
 
@@ -123,6 +127,7 @@ app.post('/api/t', express.text({ type: '*/*', limit: '64kb' }), (req, res) => {
   const t = now();
   const maxSecond = Math.ceil(getVideo(s.video_id)?.duration || 36000);
 
+  const evTypes = [];
   tx(() => {
     const ins = db.prepare('INSERT INTO events (session_id, visitor_id, ts, type, position, data) VALUES (?,?,?,?,?,?)');
     const inc = {};
@@ -145,13 +150,19 @@ app.post('/api/t', express.text({ type: '*/*', limit: '64kb' }), (req, res) => {
     }
     const wt = Number.isFinite(b.wt) ? Math.min(Math.max(b.wt, 0), 600) : 0;
     const pos = Number.isFinite(b.pos) ? b.pos : null;
+    const state = ['playing', 'paused', 'buffering', 'ended', 'hidden'].includes(b.st) ? b.st : (b.playing ? 'playing' : 'paused');
+    const quality = Number.isInteger(b.q) && b.q > 0 && b.q < 5000 ? b.q : null;
+    const rate = Number.isFinite(b.rate) && b.rate > 0 && b.rate <= 4 ? b.rate : null;
     db.prepare(`UPDATE sessions SET last_seen_at = ?, watch_time = watch_time + ?, max_position = MAX(max_position, ?),
       position = COALESCE(?, position), playing = ?, plays = plays + ?, replays = replays + ?, seeks = seeks + ?,
-      completions = completions + ?, screenshots = screenshots + ?, focus_losses = focus_losses + ? WHERE id = ?`).run(
+      completions = completions + ?, screenshots = screenshots + ?, focus_losses = focus_losses + ?,
+      state = ?, quality = COALESCE(?, quality), rate = COALESCE(?, rate) WHERE id = ?`).run(
       t, wt, Number.isFinite(b.mp) ? b.mp : 0, pos, b.playing ? 1 : 0, inc.plays || 0, inc.replays || 0, inc.seeks || 0,
-      inc.completions || 0, inc.screenshots || 0, focusLosses, s.id);
+      inc.completions || 0, inc.screenshots || 0, focusLosses, state, quality, rate, s.id);
+    evTypes.push(...(Array.isArray(b.ev) ? b.ev.map((e) => e?.type).filter((x) => EVENT_TYPES.has(x)) : []));
     db.prepare('UPDATE visitors SET last_seen = ? WHERE id = ?').run(t, s.visitor_id);
   });
+  bus.emit('activity', { videoId: s.video_id, sessionId: s.id, types: evTypes });
   res.status(204).end();
 });
 
@@ -167,6 +178,7 @@ function flagSession(sid, reason, detail) {
   db.prepare('INSERT INTO events (session_id, visitor_id, ts, type, position, data) VALUES (?,?,?,?,?,?)')
     .run(sid, s.visitor_id, now(), 'download_attempt', null, JSON.stringify({ reason, ...detail }));
   db.prepare('UPDATE sessions SET download_flags = download_flags + 1 WHERE id = ?').run(sid);
+  bus.emit('activity', { videoId: s.video_id, sessionId: sid, types: ['download_attempt'], reason });
 }
 
 function decodeUnverifiedSid(token) {
@@ -198,23 +210,31 @@ function guardMedia(req, res, next) {
   next();
 }
 
-app.get('/media/:vid/index.m3u8', guardMedia, (req, res) => {
-  const t = encodeURIComponent(req.query.t);
-  const base = `/media/${req.video.id}`;
-  res.type('application/vnd.apple.mpegurl').send(playlistFor(req.video.id, `${base}/key?t=${t}`, (name) => `${base}/s/${name}?t=${t}`));
-});
+const mediaUrls = (vid, token) => {
+  const t = encodeURIComponent(token);
+  const base = `/media/${vid}`;
+  return {
+    variant: (r) => `${base}/r/${r}/index.m3u8?t=${t}`,
+    key: () => `${base}/key?t=${t}`,
+    seg: (r, name) => (r === null ? `${base}/s/${name}?t=${t}` : `${base}/r/${r}/s/${name}?t=${t}`),
+  };
+};
+const m3u8 = (res, body) => (body ? res.type('application/vnd.apple.mpegurl').send(body) : res.status(404).end());
 
+app.get('/media/:vid/index.m3u8', guardMedia, (req, res) => m3u8(res, topPlaylist(req.video.id, mediaUrls(req.video.id, req.query.t))));
+app.get('/media/:vid/r/:r/index.m3u8', guardMedia, (req, res) => m3u8(res, variantPlaylist(req.video.id, req.params.r, mediaUrls(req.video.id, req.query.t))));
 app.get('/media/:vid/key', guardMedia, (req, res) => {
   res.type('application/octet-stream').send(keyFor(req.video.id));
 });
 
 // Rate limit: a viewer can buffer ahead, but can't pull the whole video at once.
 const buckets = new Map();
-const BUCKET_CAP = 20; // ~80s of video ahead of playback
-app.get('/media/:vid/s/:name', guardMedia, (req, res) => {
-  const file = segmentPath(req.video.id, req.params.name);
+const BUCKET_CAP = 30; // ~2 minutes of video ahead of playback
+function serveSegment(req, res) {
+  const file = segmentPath(req.video.id, req.params.r ?? null, req.params.name);
   if (!file) return res.status(404).end();
-  const refillPerSec = 2.5 / (req.video.segment_seconds || 4); // keeps up with 2.5x playback speed
+  // Quality switches re-fetch a few chunks, so allow 3x playback speed before flagging.
+  const refillPerSec = 3 / (req.video.segment_seconds || 4);
   const b = buckets.get(req.play.sid) || { tokens: BUCKET_CAP, last: now() };
   b.tokens = Math.min(BUCKET_CAP, b.tokens + ((now() - b.last) / 1000) * refillPerSec);
   b.last = now();
@@ -227,7 +247,9 @@ app.get('/media/:vid/s/:name', guardMedia, (req, res) => {
   b.tokens -= 1;
   res.type('video/mp2t');
   fs.createReadStream(file).pipe(res);
-});
+}
+app.get('/media/:vid/s/:name', guardMedia, serveSegment);
+app.get('/media/:vid/r/:r/s/:name', guardMedia, serveSegment);
 setInterval(() => {
   const cutoff = now() - 30 * 60_000;
   for (const [k, v] of buckets) if (v.last < cutoff) buckets.delete(k);

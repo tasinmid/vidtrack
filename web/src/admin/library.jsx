@@ -81,7 +81,7 @@ function Uploader({ onDone }) {
 // ---------------------------------------------------------------- library
 
 function StatusBadge({ v }) {
-  if (v.status === 'processing') return <span className="badge">Processing {Math.round(v.progress * 100)}%</span>;
+  if (v.status === 'processing') return <span className="badge" title={v.stage || ''}>Processing {Math.round(v.progress * 100)}%</span>;
   if (v.status === 'failed') return <span className="badge bad">Failed</span>;
   if (!v.published) return <span className="badge">Link off</span>;
   return <span className="badge ok">Live</span>;
@@ -108,7 +108,7 @@ export function Library() {
               </div>
               <div className="vcard-body">
                 <div className="vcard-title"><Link to={vpath(v)} onClick={(e) => e.stopPropagation()}>{v.title}</Link><StatusBadge v={v} /></div>
-                {v.status === 'processing' && <span className="progress"><i style={{ width: `${v.progress * 100}%` }} /></span>}
+                {v.status === 'processing' && <><span className="progress"><i style={{ width: `${v.progress * 100}%` }} /></span><span className="muted small">{v.stage || 'Waiting…'}</span></>}
                 {v.status === 'failed' && <p className="form-error small">{v.error}</p>}
                 <div className="vcard-stats">
                   <span><b>{nf.format(st?.viewers || 0)}</b> viewers</span>
@@ -143,7 +143,8 @@ export function Processing({ video }) {
   return (
     <div className="card center-card">
       <h2>Preparing the video…</h2>
-      <p className="muted">Encrypting and splitting it into chunks. Stats and the share link appear when it's done.</p>
+      <p className="muted">{video.stage || 'Starting…'}. Each quality (4K down to 180p) is made one after another, so big 4K videos can take a while.
+        You can leave this page; it keeps going on the server.</p>
       <span className="progress big"><i style={{ width: `${video.progress * 100}%` }} /></span>
       <b>{Math.round(video.progress * 100)}%</b>
     </div>
@@ -234,6 +235,15 @@ export function VideoSettings({ video, onChange }) {
           <dt>Length</dt><dd>{clock(video.duration)}</dd>
           <dt>Added</dt><dd>{dateTime(video.createdAt)}</dd>
         </dl>
+      </section>
+
+      <section className="card">
+        <div className="card-head"><div><h2>Telegram alerts for this video</h2><p className="sub">Turn off to mute this video only. <Link to="/admin/telegram">Telegram settings</Link></p></div></div>
+        <label className="switch">
+          <input type="checkbox" checked={video.notify} disabled={busy} onChange={(e) => save({ notify: e.target.checked })} />
+          <span>{video.notify ? 'Alerts on' : 'Muted'}</span>
+        </label>
+        {video.renditions?.length > 0 && <p className="muted small">Qualities available to viewers: {video.renditions.map((h) => (h >= 2160 ? '4K' : `${h}p`)).join(', ')}</p>}
       </section>
 
       <section className="card danger-zone">

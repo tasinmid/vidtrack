@@ -6,6 +6,11 @@ Upload videos in a password-protected dashboard, share each one with a link, and
   Each video has its own Overview, Heatmap (click any point to play from there), Viewers, Flags, Activity log and Settings.
 - **Share page (`/w/<link>`)**: custom player with no download button. The video streams as AES-128 encrypted chunks
   with links that expire and only work inside the page, plus a moving watermark showing each viewer's code.
+- **Live view**: see everyone watching right now, where they are in the video, what they have seen, quality and status,
+  updating instantly.
+- **Adaptive quality**: each upload is encoded from its own resolution down to 180p (4K60 → 1440p → 1080p → 720p → 480p →
+  360p → 240p → 180p). Playback starts at the top quality and drops automatically on slow connections; viewers can also pick one.
+- **Telegram alerts** (optional): someone starts or finishes a video, suspicious activity, milestones, a daily summary.
 - Only people who open a share link are counted. Your own playback in the dashboard is never recorded.
 
 ## Run it on your VPS (AlmaLinux)
@@ -32,6 +37,26 @@ At the end it prints the dashboard URL and password. The password is also in `.e
 
 **If the page doesn't load:** most VPS providers also have a firewall in their web panel ("security group",
 "firewall rules"). Allow inbound TCP 80 and 443 there, then run `./start.sh` again.
+
+### Telegram alerts
+
+1. In Telegram, open **@BotFather**, send `/newbot`, choose a name and username, and copy the token.
+2. On the server: `nano .env` and set `TELEGRAM_BOT_TOKEN=<the token>`, then run `./start.sh`.
+3. In the dashboard go to **Telegram → Connect Telegram**. Telegram opens; press **Start**. Done.
+
+Choose which alerts you get on that page, and mute single videos in their Settings. In the bot chat, `/live` shows who
+is watching now, `/stats` shows totals, `/stop` stops alerts.
+
+### 4K videos: time, memory and bandwidth
+
+- **Processing time.** Every quality is encoded one after another. On a typical 4-core VPS a 20-minute 4K60 video takes
+  very roughly 1.5–3 hours; the dashboard shows which quality it is on. The share link works once it finishes.
+- **Memory.** `ENCODE_THREADS=2` (default) needs about 1 GB for 4K. `start.sh` switches to 1 thread on servers under 2.5 GB
+  and adds a 2 GB swap file if the server has none.
+- **Bandwidth.** 4K60 streams at about 16–20 Mbit/s, so one viewer watching 20 minutes in 4K uses about 2.5–3 GB of
+  transfer. Smooth 4K for one viewer needs the VPS to upload ~25 Mbit/s and the viewer to have ~25 Mbit/s; otherwise the
+  player steps down (1080p ≈ 7 Mbit/s, 720p ≈ 4, 480p ≈ 1.8) instead of stopping.
+- **Disk.** All qualities together take about 2.3× the 4K version alone: roughly 5.5 GB for a 20-minute 4K60 video.
 
 ### Updating
 
@@ -95,6 +120,10 @@ Never run demo mode on the public server: it turns the admin login off.
 | `DOMAIN` | Web address. Empty = free `<ip>.sslip.io`. |
 | `ADMIN_PASSWORD` | Password for `/admin`. Checked on the server; never sent to the browser. `start.sh` makes a random one. |
 | `MAX_UPLOAD_MB` | Largest upload allowed from the dashboard (default 5120). |
+| `TZ` | Time zone for the daily summary and charts (default `Asia/Dhaka`). |
+| `TELEGRAM_BOT_TOKEN` | Token from @BotFather. Empty = no Telegram alerts. |
+| `DIGEST_HOUR` | Hour for the daily Telegram summary (default 21). |
+| `ENCODE_THREADS` | CPU threads per encode (default 2; 1 on small servers). |
 | `PAUSE_ON_BLUR` | `1` (default) pauses and blacks out the video when the viewer leaves the tab or window. `0` turns it off. |
 | `TRUST_PROXY` | Which proxies to trust for the visitor's real IP. Already set for the bundled Caddy. |
 | `SECRET` | Optional fixed signing secret. If unset, one is generated in `storage/.secret`. |

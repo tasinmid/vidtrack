@@ -62,6 +62,16 @@ if command -v ss >/dev/null 2>&1; then
   [ -n "$busy" ] && warn "Another program is using port 80 or 443:" && echo "$busy" && warn "Stop it (for example: sudo systemctl disable --now httpd nginx) and re-run."
 fi
 
+# 4K encoding needs memory. On small servers, add a swap file so an encode can't crash the server.
+MEM_MB=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
+SWAP_MB=$(awk '/SwapTotal/ {print int($2/1024)}' /proc/meminfo)
+if [ "$MEM_MB" -lt 4000 ] && [ "$SWAP_MB" -lt 1000 ] && [ ! -f /swapfile ]; then
+  info "Only ${MEM_MB} MB RAM and no swap: adding a 2 GB swap file (/swapfile) as a safety net for video encoding."
+  $SUDO fallocate -l 2G /swapfile 2>/dev/null || $SUDO dd if=/dev/zero of=/swapfile bs=1M count=2048 status=none
+  $SUDO chmod 600 /swapfile && $SUDO mkswap /swapfile >/dev/null && $SUDO swapon /swapfile
+  grep -q '^/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' | $SUDO tee -a /etc/fstab >/dev/null
+fi
+
 # ---------------------------------------------------------------- 3. Settings (.env)
 bold "3/5  Settings"
 public_ip() {
@@ -77,6 +87,12 @@ if [ ! -f .env ]; then
   setvar DOMAIN ""
   info "Created .env with a random admin password."
 fi
+# Add any settings introduced by newer versions (keeps your existing values).
+while IFS= read -r line; do
+  key=${line%%=*}
+  case "$line" in ''|\#*) continue ;; esac
+  grep -q "^$key=" .env || { echo "$line" >> .env; info "Added new setting $key to .env"; }
+done < .env.example
 if [ -n "${DOMAIN:-}" ]; then
   setvar DOMAIN "$DOMAIN"
 fi
@@ -87,6 +103,11 @@ if [ -z "$CUR_DOMAIN" ] || [ "$CUR_DOMAIN" = "watch.example.com" ]; then
   CUR_DOMAIN="${IP//./-}.sslip.io"
   setvar DOMAIN "$CUR_DOMAIN"
   info "Using free address $CUR_DOMAIN (points to $IP, no setup needed)."
+fi
+# Small servers encode with one thread so 4K fits in memory (slower, but safe).
+if [ "$MEM_MB" -lt 2500 ] && grep -q '^ENCODE_THREADS=2$' .env; then
+  setvar ENCODE_THREADS 1
+  info "Small server (${MEM_MB} MB RAM): set ENCODE_THREADS=1."
 fi
 chmod 600 .env
 mkdir -p storage
@@ -129,6 +150,9 @@ echo "   Dashboard:  https://$CUR_DOMAIN/admin"
 echo "   Password:   $PASS     (stored in .env)"
 echo
 echo "   Upload a video in the dashboard to get its share link."
+if ! grep -q '^TELEGRAM_BOT_TOKEN=.\+' .env; then
+  echo "   Telegram alerts: add TELEGRAM_BOT_TOKEN to .env (see the dashboard's Telegram page), then run ./start.sh again."
+fi
 echo "   Update later:  git pull && ./start.sh"
 echo "   Logs:          $DOCKER compose logs -f"
 echo "   Stop:          $DOCKER compose down"

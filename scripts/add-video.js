@@ -14,5 +14,5 @@ fs.mkdirSync(videoDir(id), { recursive: true });
 const ext = path.extname(input).toLowerCase();
 fs.copyFileSync(input, path.join(videoDir(id), `source${ext}`));
 const v = addVideo(id, { title: title || path.basename(input, ext), sourceName: path.basename(input), sourceSize: fs.statSync(input).size });
-await queueEncode(id);
+await queueEncode(id); // addVideo already queued it; this just waits
 console.log(`Added "${v.title}". It now shows in the dashboard.`);

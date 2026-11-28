@@ -3,6 +3,7 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { db, tx } from './db.js';
+import { bus } from './bus.js';
 import { addVideo, newVideoId, videoDir, queueEncode, makeTestClip, updateVideo } from './videos.js';
 
 let seed = 20261128;
@@ -220,16 +221,24 @@ function seed_(D, videoId, count) {
 // Two made-up viewers stay "live", moving through the video, so the live panel has something in it.
 function keepLive(D, videoId) {
   const recent = db.prepare('SELECT id, visitor_id FROM sessions WHERE video_id = ? AND watch_time > 30 ORDER BY started_at DESC LIMIT 30').all(videoId);
-  const live = recent.filter((r, i) => recent.findIndex((x) => x.visitor_id === r.visitor_id) === i).slice(0, 2).map((r) => r.id);
+  const live = recent.filter((r, i) => recent.findIndex((x) => x.visitor_id === r.visitor_id) === i).slice(0, 3).map((r) => r.id);
   const startedAt = Date.now();
+  const qualities = [2160, 1080, 720];
+  const up = db.prepare(`UPDATE sessions SET last_seen_at = ?, position = ?, playing = ?, state = ?, quality = ?, rate = 1,
+    max_position = MAX(max_position, ?) WHERE id = ?`);
+  const watch = db.prepare('INSERT INTO watch (session_id, second, views) VALUES (?,?,1) ON CONFLICT(session_id, second) DO UPDATE SET views = views + 1');
   const tick = () => {
     live.forEach((sid, i) => {
-      const pos = ((Date.now() - startedAt) / 1000 + i * 37) % D;
-      db.prepare('UPDATE sessions SET last_seen_at = ?, position = ?, playing = ? WHERE id = ?').run(Date.now(), pos, i === 0 || pos % 20 > 5 ? 1 : 0, sid);
+      const t = (Date.now() - startedAt) / 1000;
+      const pos = (t + i * 31) % D;
+      const paused = i === 2 && Math.floor(t / 15) % 2 === 1; // the third one pauses on and off
+      up.run(Date.now(), pos, paused ? 0 : 1, paused ? 'paused' : 'playing', qualities[i], pos, sid);
+      if (!paused) watch.run(sid, Math.floor(pos));
+      bus.emit('activity', { videoId, sessionId: sid, types: [] });
     });
   };
   tick();
-  setInterval(tick, 5000).unref();
+  setInterval(tick, 3000).unref();
 }
 
 const DEMO_VIDEOS = [

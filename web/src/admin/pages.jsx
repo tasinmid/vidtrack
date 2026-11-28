@@ -6,6 +6,18 @@ import {
 import { ColumnChart, TimelineChart, BarList, PunchCard, HeatStrip, Meter } from './charts.jsx';
 import { Link, navigate, useVideo, vpath } from './router.jsx';
 import { AdminPlayer } from './library.jsx';
+import { useLive, LiveList, LiveDot } from './live.jsx';
+
+function OverviewLive() {
+  const video = useVideo();
+  const { snap, online } = useLive(video.id);
+  return (
+    <Card title="Watching right now" sub={snap ? (snap.live.length ? `${snap.live.length} on the page` : 'Nobody is on the page') : ''} className="live-card"
+      action={<span className="row-actions"><LiveDot online={online} /><Link className="btn" to={vpath(video, '/live')}>Open live view</Link></span>}>
+      <LiveList snap={snap && { ...snap, live: snap.live.slice(0, 3) }} empty="Live viewers appear here the moment they press play." />
+    </Card>
+  );
+}
 
 // A video timestamp that opens the heatmap page and plays from that moment in the preview player.
 function At({ t }) {
@@ -101,19 +113,7 @@ export function Overview({ range }) {
             Browsers on the same device and network are merged into one person.
           </p>
         </Card>
-        <Card title="Watching right now" sub={k.liveNow ? `${k.liveNow} on the page` : 'Nobody is on the page'} className="live-card">
-          {data.live.length ? (
-            <ul className="live-list">
-              {data.live.map((l) => (
-                <li key={l.sid}>
-                  <ViewerChip {...l} id={l.visitorId} live />
-                  <span className="muted">{l.playing ? '▶' : '❚❚'} {clock(l.position)}</span>
-                  <span className="muted small">{flagEmoji(l.country)} {deviceText(l)}</span>
-                </li>
-              ))}
-            </ul>
-          ) : <p className="empty">Live viewers show up here within a few seconds.</p>}
-        </Card>
+        <OverviewLive />
       </div>
 
       <div className="stats">

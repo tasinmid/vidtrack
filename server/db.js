@@ -82,6 +82,28 @@ CREATE TABLE IF NOT EXISTS watch (
 ) WITHOUT ROWID;
 `);
 
+// Columns added after the first release (older databases get them here).
+const addColumn = (table, def) => { try { db.exec(`ALTER TABLE ${table} ADD COLUMN ${def}`); } catch {} };
+addColumn('videos', 'renditions TEXT');               // JSON list of heights, e.g. [2160,1080,720]
+addColumn('videos', 'stage TEXT');                    // what the encoder is doing right now
+addColumn('videos', 'notify INTEGER NOT NULL DEFAULT 1'); // Telegram alerts for this video
+addColumn('sessions', 'state TEXT');                  // playing | paused | buffering | ended
+addColumn('sessions', 'quality INTEGER');             // height currently playing, e.g. 1080
+addColumn('sessions', 'rate REAL');                   // playback speed
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS tg_chats (chat_id TEXT PRIMARY KEY, name TEXT, connected_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS notified (session_id TEXT NOT NULL, kind TEXT NOT NULL, PRIMARY KEY (session_id, kind)) WITHOUT ROWID;
+`);
+
+export const getSetting = (key, fallback = null) => {
+  const r = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
+  return r ? JSON.parse(r.value) : fallback;
+};
+export const setSetting = (key, value) =>
+  db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, JSON.stringify(value));
+
 export function tx(fn) {
   db.exec('BEGIN');
   try {

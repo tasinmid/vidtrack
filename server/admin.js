@@ -5,9 +5,11 @@ import express from 'express';
 import { config } from './config.js';
 import { db } from './db.js';
 import { makeToken, readToken } from './tokens.js';
+import { bus } from './bus.js';
+import { telegramStatus, connectLink, disconnect, setPrefs, sendTest } from './telegram.js';
 import {
   getVideo, listVideos, addVideo, updateVideo, deleteVideo, newVideoId, videoDir, hlsDir, VIDEO_EXT,
-  playlistFor, keyFor, segmentPath,
+  topPlaylist, variantPlaylist, keyFor, segmentPath,
 } from './videos.js';
 
 export const adminRouter = express.Router();
@@ -53,6 +55,7 @@ const publicShape = (v) => ({
   id: v.id, slug: v.slug, title: v.title, description: v.description, status: v.status, progress: v.progress, error: v.error,
   published: !!v.published, duration: v.duration, thumbInterval: v.thumb_interval, thumbCount: v.thumb_count,
   sourceName: v.source_name, sourceSize: v.source_size, createdAt: v.created_at,
+  renditions: v.renditions ? JSON.parse(v.renditions) : [], stage: v.stage, notify: !!v.notify,
 });
 
 adminRouter.get('/videos', (req, res) => {
@@ -98,6 +101,70 @@ adminRouter.post('/videos', (req, res) => {
   req.pipe(out);
 });
 
+// ---------------------------------------------------------------- live (server-sent events)
+
+const LIVE_MS = 35_000;
+function ranges(seconds) {
+  const out = [];
+  for (const s of seconds) {
+    const last = out[out.length - 1];
+    if (last && s === last[1]) last[1] = s + 1; else out.push([s, s + 1]);
+  }
+  return out;
+}
+export function liveSnapshot(videoId) {
+  const now = Date.now();
+  const where = videoId ? 'AND s.video_id = ?' : '';
+  const args = videoId ? [videoId] : [];
+  const rows = db.prepare(`SELECT s.*, v.code, v.label, vd.title AS video_title, vd.duration AS video_duration
+    FROM sessions s JOIN visitors v ON v.id = s.visitor_id JOIN videos vd ON vd.id = s.video_id
+    WHERE s.last_seen_at > ? ${where} ORDER BY s.started_at DESC LIMIT 200`).all(now - 15 * 60_000, ...args);
+  const secs = db.prepare('SELECT second FROM watch WHERE session_id = ? ORDER BY second');
+  const shape = (r) => ({
+    sid: r.id, visitorId: r.visitor_id, code: r.code, label: r.label, videoId: r.video_id, videoTitle: r.video_title,
+    duration: r.video_duration, position: r.position, state: r.state || (r.playing ? 'playing' : 'paused'), playing: !!r.playing,
+    quality: r.quality, rate: r.rate || 1, startedAt: r.started_at, lastSeen: r.last_seen_at, openIndex: r.open_index,
+    watchTime: r.watch_time, maxPosition: r.max_position, replays: r.replays, seeks: r.seeks, completions: r.completions,
+    screenshots: r.screenshots, downloadFlags: r.download_flags, focusLosses: r.focus_losses,
+    country: r.country, city: r.city, browser: r.browser, os: r.os, device: r.device_type, ip: r.ip,
+  });
+  const live = rows.filter((r) => r.last_seen_at > now - LIVE_MS).map((r) => {
+    const watched = secs.all(r.id).map((x) => x.second);
+    return { ...shape(r), watched: ranges(watched), coverage: Math.min(1, watched.length / Math.max(1, Math.ceil(r.video_duration))) };
+  });
+  const left = rows.filter((r) => r.last_seen_at <= now - LIVE_MS).slice(0, 12).map(shape);
+  return { at: now, live, left };
+}
+
+function sse(req, res, videoId) {
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+  res.flushHeaders?.();
+  let timer = null;
+  const send = () => {
+    timer = null;
+    try { res.write(`data: ${JSON.stringify(liveSnapshot(videoId))}\n\n`); } catch {}
+  };
+  // Batch bursts of activity into at most ~2 updates a second.
+  const onActivity = (e) => { if ((!videoId || e.videoId === videoId) && !timer) timer = setTimeout(send, 400); };
+  const tick = setInterval(send, 5000); // also drops viewers who went quiet
+  bus.on('activity', onActivity);
+  send();
+  req.on('close', () => { clearInterval(tick); clearTimeout(timer); bus.off('activity', onActivity); });
+}
+adminRouter.get('/live/stream', (req, res) => sse(req, res, null));
+
+// ---------------------------------------------------------------- Telegram
+
+adminRouter.get('/telegram', (req, res) => res.json(telegramStatus()));
+adminRouter.post('/telegram/connect', (req, res) => {
+  try { res.json(connectLink()); } catch (e) { res.status(400).json({ error: e.message }); }
+});
+adminRouter.delete('/telegram/chats/:id', (req, res) => { disconnect(req.params.id); res.json(telegramStatus()); });
+adminRouter.patch('/telegram/prefs', (req, res) => { setPrefs(req.body || {}); res.json(telegramStatus()); });
+adminRouter.post('/telegram/test', async (req, res) => {
+  try { await sendTest(); res.json({ ok: true }); } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
 adminRouter.param('vid', (req, res, next, id) => {
   const v = getVideo(id);
   if (!v) return res.status(404).json({ error: 'Video not found' });
@@ -106,6 +173,7 @@ adminRouter.param('vid', (req, res, next, id) => {
 });
 
 adminRouter.get('/videos/:vid', (req, res) => res.json({ video: publicShape(req.video) }));
+adminRouter.get('/videos/:vid/live/stream', (req, res) => sse(req, res, req.video.id));
 adminRouter.patch('/videos/:vid', (req, res) => res.json({ video: publicShape(updateVideo(req.video.id, req.body || {})) }));
 adminRouter.delete('/videos/:vid', (req, res) => { deleteVideo(req.video.id); res.json({ ok: true }); });
 
@@ -117,22 +185,31 @@ adminRouter.get('/videos/:vid/thumb/:n', (req, res) => {
 });
 
 // Admin preview playback. Uses the admin cookie, never creates a session, never records anything.
+const adminUrls = (vid) => {
+  const base = `/api/admin/videos/${vid}/play`;
+  return { variant: (r) => `${base}/r/${r}/index.m3u8`, key: () => `${base}/key`, seg: (r, n) => (r === null ? `${base}/s/${n}` : `${base}/r/${r}/s/${n}`) };
+};
+const sendM3u8 = (res, body) => {
+  res.setHeader('Cache-Control', 'no-store');
+  return body ? res.type('application/vnd.apple.mpegurl').send(body) : res.status(404).end();
+};
 adminRouter.get('/videos/:vid/play/index.m3u8', (req, res) => {
   if (req.video.status !== 'ready') return res.status(409).end();
-  const base = `/api/admin/videos/${req.video.id}/play`;
-  res.setHeader('Cache-Control', 'no-store');
-  res.type('application/vnd.apple.mpegurl').send(playlistFor(req.video.id, `${base}/key`, (name) => `${base}/s/${name}`));
+  sendM3u8(res, topPlaylist(req.video.id, adminUrls(req.video.id)));
 });
+adminRouter.get('/videos/:vid/play/r/:r/index.m3u8', (req, res) => sendM3u8(res, variantPlaylist(req.video.id, req.params.r, adminUrls(req.video.id))));
 adminRouter.get('/videos/:vid/play/key', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.type('application/octet-stream').send(keyFor(req.video.id));
 });
-adminRouter.get('/videos/:vid/play/s/:name', (req, res) => {
-  const file = segmentPath(req.video.id, req.params.name);
+const adminSegment = (req, res) => {
+  const file = segmentPath(req.video.id, req.params.r ?? null, req.params.name);
   if (!file) return res.status(404).end();
   res.type('video/mp2t');
   fs.createReadStream(file).pipe(res);
-});
+};
+adminRouter.get('/videos/:vid/play/s/:name', adminSegment);
+adminRouter.get('/videos/:vid/play/r/:r/s/:name', adminSegment);
 
 // ---------------------------------------------------------------- helpers
 
