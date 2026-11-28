@@ -87,6 +87,12 @@ if [ ! -f .env ]; then
   setvar DOMAIN ""
   info "Created .env with a random admin password."
 fi
+# One-time upgrade of settings made by older versions: faster processing, no pausing when the viewer switches apps.
+if ! grep -q '^SETTINGS_VERSION=' .env; then
+  grep -q '^ENCODE_THREADS=2$' .env && setvar ENCODE_THREADS auto && info "ENCODE_THREADS: 2 → auto (uses all CPU cores when there is enough memory)"
+  grep -q '^PAUSE_ON_BLUR=1$' .env && setvar PAUSE_ON_BLUR 0 && info "PAUSE_ON_BLUR: 1 → 0 (video keeps playing when viewers switch apps)"
+  setvar SETTINGS_VERSION 2
+fi
 # Add any settings introduced by newer versions (keeps your existing values).
 while IFS= read -r line; do
   key=${line%%=*}
@@ -105,7 +111,7 @@ if [ -z "$CUR_DOMAIN" ] || [ "$CUR_DOMAIN" = "watch.example.com" ]; then
   info "Using free address $CUR_DOMAIN (points to $IP, no setup needed)."
 fi
 # Small servers encode with one thread so 4K fits in memory (slower, but safe).
-if [ "$MEM_MB" -lt 2500 ] && grep -q '^ENCODE_THREADS=2$' .env; then
+if [ "$MEM_MB" -lt 2500 ] && grep -qE '^ENCODE_THREADS=(2|auto)$' .env; then
   setvar ENCODE_THREADS 1
   info "Small server (${MEM_MB} MB RAM): set ENCODE_THREADS=1."
 fi

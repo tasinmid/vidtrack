@@ -45,7 +45,7 @@ const publicVideo = (slug) => {
 app.get('/api/config', (req, res) => {
   const v = publicVideo(req.query.slug);
   if (!v) return res.status(404).json({ error: 'This video is not available. The link may have been turned off or replaced.' });
-  res.json({ title: v.title, description: v.description, pauseOnBlur: config.pauseOnBlur, duration: v.duration });
+  res.json({ title: v.title, description: v.description, pauseOnBlur: config.pauseOnBlur, watermark: config.watermark, duration: v.duration });
 });
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -229,12 +229,12 @@ app.get('/media/:vid/key', guardMedia, (req, res) => {
 
 // Rate limit: a viewer can buffer ahead, but can't pull the whole video at once.
 const buckets = new Map();
-const BUCKET_CAP = 30; // ~2 minutes of video ahead of playback
+const BUCKET_CAP = 150; // generous: seeking around and quality switches must never stall playback
 function serveSegment(req, res) {
   const file = segmentPath(req.video.id, req.params.r ?? null, req.params.name);
   if (!file) return res.status(404).end();
-  // Quality switches re-fetch a few chunks, so allow 3x playback speed before flagging.
-  const refillPerSec = 3 / (req.video.segment_seconds || 4);
+  // Only flags something pulling chunks far faster than anyone could watch (8x playback speed).
+  const refillPerSec = 8 / (req.video.segment_seconds || 4);
   const b = buckets.get(req.play.sid) || { tokens: BUCKET_CAP, last: now() };
   b.tokens = Math.min(BUCKET_CAP, b.tokens + ((now() - b.last) / 1000) * refillPerSec);
   b.last = now();

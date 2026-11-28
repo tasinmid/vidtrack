@@ -87,6 +87,7 @@ const addColumn = (table, def) => { try { db.exec(`ALTER TABLE ${table} ADD COLU
 addColumn('videos', 'renditions TEXT');               // JSON list of heights, e.g. [2160,1080,720]
 addColumn('videos', 'stage TEXT');                    // what the encoder is doing right now
 addColumn('videos', 'notify INTEGER NOT NULL DEFAULT 1'); // Telegram alerts for this video
+addColumn('videos', 'plan TEXT');                     // processing plan: qualities and which are done
 addColumn('sessions', 'state TEXT');                  // playing | paused | buffering | ended
 addColumn('sessions', 'quality INTEGER');             // height currently playing, e.g. 1080
 addColumn('sessions', 'rate REAL');                   // playback speed

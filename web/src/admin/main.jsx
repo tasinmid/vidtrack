@@ -61,7 +61,7 @@ function VideoArea({ vid, section, param, query, range, setRange, me, onSignOut 
   const [poll, setPoll] = useState(0);
   const { data, error, reload } = useApi(`/videos/${vid}`, poll);
   const video = data?.video;
-  useEffect(() => { setPoll(video && video.status === 'processing' ? 2000 : 0); }, [video?.status]);
+  useEffect(() => { setPoll(video && (video.status === 'processing' || video.stage) ? 3000 : 0); }, [video?.status, !!video?.stage]);
   const sec = SECTIONS.some(([s]) => s === section) ? section : 'overview';
 
   let page;

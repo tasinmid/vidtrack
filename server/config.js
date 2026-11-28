@@ -35,7 +35,9 @@ export const config = {
   // Which proxies to trust for the real client IP (Express "trust proxy" syntax).
   trustProxy: process.env.TRUST_PROXY || 'loopback, linklocal, uniquelocal',
   // Pause and black out the video when the tab or window loses focus.
-  pauseOnBlur: process.env.PAUSE_ON_BLUR !== '0',
+  pauseOnBlur: process.env.PAUSE_ON_BLUR === '1',
+  // Show the viewer's code moving over the video (off by default).
+  watermark: process.env.WATERMARK === '1',
   // DEMO=1: no admin login and the database is filled with made-up viewers.
   demo: process.env.DEMO === '1',
   dbFile: path.join(storage, 'analytics.db'),

@@ -8,7 +8,7 @@ import { makeToken, readToken } from './tokens.js';
 import { bus } from './bus.js';
 import { telegramStatus, connectLink, disconnect, setPrefs, sendTest } from './telegram.js';
 import {
-  getVideo, listVideos, addVideo, updateVideo, deleteVideo, newVideoId, videoDir, hlsDir, VIDEO_EXT,
+  getVideo, listVideos, addVideo, updateVideo, deleteVideo, newVideoId, videoDir, hlsDir, VIDEO_EXT, reprocessVideo,
   topPlaylist, variantPlaylist, keyFor, segmentPath,
 } from './videos.js';
 
@@ -165,6 +165,98 @@ adminRouter.post('/telegram/test', async (req, res) => {
   try { await sendTest(); res.json({ ok: true }); } catch (e) { res.status(400).json({ error: e.message }); }
 });
 
+// ---------------------------------------------------------------- chunked uploads (parallel + resumable)
+//
+// The browser sends the file in pieces over several connections at once. Pieces already received
+// are remembered, so a dropped connection or closed tab can continue instead of starting over.
+
+const CHUNK = 8 * 1024 * 1024;
+const uploadsDir = path.join(config.storage, 'uploads');
+const upDir = (id) => path.join(uploadsDir, id);
+const upMeta = (id) => {
+  if (!/^[a-f0-9]{24}$/.test(id)) return null;
+  try { return JSON.parse(fs.readFileSync(path.join(upDir(id), 'meta.json'), 'utf8')); } catch { return null; }
+};
+const received = (id) => fs.readdirSync(upDir(id)).filter((f) => /^\d+\.part$/.test(f)).map((f) => Number(f.split('.')[0])).sort((a, b) => a - b);
+
+adminRouter.post('/uploads', (req, res) => {
+  const name = String(req.body?.name || 'video.mp4').replace(/[\\/]/g, '_').slice(0, 200);
+  const size = Number(req.body?.size);
+  const ext = (path.extname(name) || '.mp4').toLowerCase();
+  if (!VIDEO_EXT.test(ext)) return res.status(400).json({ error: 'Please upload a video file (mp4, mov, mkv, webm…).' });
+  if (!Number.isFinite(size) || size <= 0) return res.status(400).json({ error: 'The file is empty.' });
+  if (size > config.maxUploadBytes) return res.status(413).json({ error: `File is too big (limit ${Math.round(config.maxUploadBytes / 1048576)} MB).` });
+  const id = crypto.randomBytes(12).toString('hex');
+  fs.mkdirSync(upDir(id), { recursive: true });
+  fs.writeFileSync(path.join(upDir(id), 'meta.json'), JSON.stringify({ name, size, ext, chunk: CHUNK, created: Date.now() }));
+  res.json({ uploadId: id, chunkSize: CHUNK, received: [] });
+});
+
+adminRouter.get('/uploads/:uid', (req, res) => {
+  const m = upMeta(req.params.uid);
+  if (!m) return res.status(404).json({ error: 'Upload not found' });
+  res.json({ uploadId: req.params.uid, chunkSize: m.chunk, received: received(req.params.uid) });
+});
+
+adminRouter.put('/uploads/:uid/:index', (req, res) => {
+  const m = upMeta(req.params.uid);
+  const index = Number(req.params.index);
+  const count = m ? Math.ceil(m.size / m.chunk) : 0;
+  if (!m || !Number.isInteger(index) || index < 0 || index >= count) return res.status(404).json({ error: 'Upload not found' });
+  const expected = index === count - 1 ? m.size - index * m.chunk : m.chunk;
+  const tmp = path.join(upDir(req.params.uid), `${index}.tmp-${crypto.randomBytes(3).toString('hex')}`);
+  const out = fs.createWriteStream(tmp);
+  let got = 0, bad = false;
+  req.on('data', (d) => { got += d.length; if (got > expected) { bad = true; req.destroy(); } });
+  req.on('aborted', () => { bad = true; out.destroy(); fs.rmSync(tmp, { force: true }); });
+  out.on('finish', () => {
+    if (bad || got !== expected) { fs.rmSync(tmp, { force: true }); return res.headersSent || res.status(400).json({ error: 'Piece was incomplete, retrying' }); }
+    fs.renameSync(tmp, path.join(upDir(req.params.uid), `${index}.part`));
+    res.json({ ok: true });
+  });
+  req.pipe(out);
+});
+
+adminRouter.post('/uploads/:uid/complete', async (req, res) => {
+  const uid = req.params.uid;
+  const m = upMeta(uid);
+  if (!m) return res.status(404).json({ error: 'Upload not found' });
+  const count = Math.ceil(m.size / m.chunk);
+  const have = received(uid);
+  if (have.length !== count) return res.status(409).json({ error: `Still missing ${count - have.length} pieces`, received: have });
+  const id = newVideoId();
+  fs.mkdirSync(videoDir(id), { recursive: true });
+  const dest = path.join(videoDir(id), `source${m.ext}`);
+  try {
+    // Join the pieces in order without blocking the server (big files can be several GB).
+    const out = await fs.promises.open(dest, 'w');
+    try {
+      for (let i = 0; i < count; i++) await out.write(await fs.promises.readFile(path.join(upDir(uid), `${i}.part`)));
+    } finally { await out.close(); }
+    if (fs.statSync(dest).size !== m.size) throw new Error('size mismatch');
+  } catch (e) {
+    fs.rmSync(videoDir(id), { recursive: true, force: true });
+    return res.status(500).json({ error: `Could not put the file together (${e.message}).` });
+  }
+  fs.rmSync(upDir(uid), { recursive: true, force: true });
+  const title = typeof req.body?.title === 'string' && req.body.title.trim() ? req.body.title.trim() : m.name.replace(/\.[^.]+$/, '');
+  res.json({ video: publicShape(addVideo(id, { title, sourceName: m.name, sourceSize: m.size })) });
+});
+
+adminRouter.delete('/uploads/:uid', (req, res) => {
+  if (upMeta(req.params.uid)) fs.rmSync(upDir(req.params.uid), { recursive: true, force: true });
+  res.json({ ok: true });
+});
+
+// Unfinished uploads are kept for 2 days so they can be resumed, then removed.
+setInterval(() => {
+  if (!fs.existsSync(uploadsDir)) return;
+  for (const id of fs.readdirSync(uploadsDir)) {
+    const m = upMeta(id);
+    if (!m || Date.now() - m.created > 2 * 86400e3) fs.rmSync(upDir(id), { recursive: true, force: true });
+  }
+}, 3600e3).unref();
+
 adminRouter.param('vid', (req, res, next, id) => {
   const v = getVideo(id);
   if (!v) return res.status(404).json({ error: 'Video not found' });
@@ -176,6 +268,7 @@ adminRouter.get('/videos/:vid', (req, res) => res.json({ video: publicShape(req.
 adminRouter.get('/videos/:vid/live/stream', (req, res) => sse(req, res, req.video.id));
 adminRouter.patch('/videos/:vid', (req, res) => res.json({ video: publicShape(updateVideo(req.video.id, req.body || {})) }));
 adminRouter.delete('/videos/:vid', (req, res) => { deleteVideo(req.video.id); res.json({ ok: true }); });
+adminRouter.post('/videos/:vid/reprocess', (req, res) => { reprocessVideo(req.video.id); res.json({ video: publicShape(getVideo(req.video.id)) }); });
 
 adminRouter.get('/videos/:vid/thumb/:n', (req, res) => {
   const n = Number(req.params.n);

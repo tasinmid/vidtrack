@@ -4,12 +4,14 @@ Upload videos in a password-protected dashboard, share each one with a link, and
 
 - **Dashboard (`/admin`)**: upload videos, get a share link for each, turn links off, replace them, or delete videos.
   Each video has its own Overview, Heatmap (click any point to play from there), Viewers, Flags, Activity log and Settings.
-- **Share page (`/w/<link>`)**: custom player with no download button. The video streams as AES-128 encrypted chunks
-  with links that expire and only work inside the page, plus a moving watermark showing each viewer's code.
+- **Share page (`/w/<link>`)**: fast custom player with no download button: double-tap to skip on phones, landscape
+  full screen, quality menu. The video streams as AES-128 encrypted chunks with links that expire and only work inside the page.
 - **Live view**: see everyone watching right now, where they are in the video, what they have seen, quality and status,
   updating instantly.
-- **Adaptive quality**: each upload is encoded from its own resolution down to 180p (4K60 → 1440p → 1080p → 720p → 480p →
-  360p → 240p → 180p). Playback starts at the top quality and drops automatically on slow connections; viewers can also pick one.
+- **Fast processing**: a video is playable about a minute after upload (instantly if it is already web-ready H.264);
+  sharper and smaller versions (4K, 1080p, 720p, 480p, 240p) are added in the background. Playback picks the best
+  quality the screen and connection can handle and switches automatically; viewers can also pick one.
+- **Fast uploads**: files go up in pieces over 4 connections at once, and resume where they stopped if interrupted.
 - **Telegram alerts** (optional): someone starts or finishes a video, suspicious activity, milestones, a daily summary.
 - Only people who open a share link are counted. Your own playback in the dashboard is never recorded.
 
@@ -49,14 +51,13 @@ is watching now, `/stats` shows totals, `/stop` stops alerts.
 
 ### 4K videos: time, memory and bandwidth
 
-- **Processing time.** Every quality is encoded one after another. On a typical 4-core VPS a 20-minute 4K60 video takes
-  very roughly 1.5–3 hours; the dashboard shows which quality it is on. The share link works once it finishes.
-- **Memory.** `ENCODE_THREADS=2` (default) needs about 1 GB for 4K. `start.sh` switches to 1 thread on servers under 2.5 GB
-  and adds a 2 GB swap file if the server has none.
-- **Bandwidth.** 4K60 streams at about 16–20 Mbit/s, so one viewer watching 20 minutes in 4K uses about 2.5–3 GB of
-  transfer. Smooth 4K for one viewer needs the VPS to upload ~25 Mbit/s and the viewer to have ~25 Mbit/s; otherwise the
-  player steps down (1080p ≈ 7 Mbit/s, 720p ≈ 4, 480p ≈ 1.8) instead of stopping.
-- **Disk.** All qualities together take about 2.3× the 4K version alone: roughly 5.5 GB for a 20-minute 4K60 video.
+- **Processing.** The first playable version is ready in seconds (web-ready H.264 files are streamed as-is) or a minute or
+  two (iPhone HEVC and other formats are converted to 720p first). The rest follow in the background, newest uploads first.
+  On a 4-core server a 20-minute 4K60 video has every quality in roughly 30–60 minutes.
+- **Memory.** `ENCODE_THREADS=auto` uses all cores on servers with 6 GB+ RAM. Smaller servers use fewer threads and
+  `start.sh` adds a swap file. If a 4K version still runs out of memory it is skipped; the video stays playable.
+- **Bandwidth.** The player never fetches more pixels than the screen shows: phones usually get 720p–1080p, a full-screen
+  4K monitor gets 4K (~14 Mbit/s). One full 20-minute 4K view uses about 2 GB of server transfer.
 
 ### Updating
 
@@ -123,8 +124,9 @@ Never run demo mode on the public server: it turns the admin login off.
 | `TZ` | Time zone for the daily summary and charts (default `Asia/Dhaka`). |
 | `TELEGRAM_BOT_TOKEN` | Token from @BotFather. Empty = no Telegram alerts. |
 | `DIGEST_HOUR` | Hour for the daily Telegram summary (default 21). |
-| `ENCODE_THREADS` | CPU threads per encode (default 2; 1 on small servers). |
-| `PAUSE_ON_BLUR` | `1` (default) pauses and blacks out the video when the viewer leaves the tab or window. `0` turns it off. |
+| `ENCODE_THREADS` | CPU threads per encode (`auto` = all cores on 6 GB+ servers). |
+| `WATERMARK` | `1` shows the viewer's code moving over the video (default off). |
+| `PAUSE_ON_BLUR` | `1` pauses when the viewer switches tab or app (default off). |
 | `TRUST_PROXY` | Which proxies to trust for the visitor's real IP. Already set for the bundled Caddy. |
 | `SECRET` | Optional fixed signing secret. If unset, one is generated in `storage/.secret`. |
 
@@ -134,7 +136,7 @@ record grey (DNS only), or ask for Cloudflare's `CF-Connecting-IP` header to be 
 ## How the numbers are worked out
 
 - **Viewer code / browser**: each browser gets an ID kept in a cookie and in local storage, and a short code
-  (e.g. `K7QX`) that is also burned into its watermark.
+  (e.g. `K7QX`), shown in the dashboard (and on the video itself if `WATERMARK=1`).
 - **Estimated people**: browsers that show the same device fingerprint from the same IP (incognito windows,
   cleared cookies) are merged into one person. The same person on two different devices still counts as two.
 - **Opens**: every page load is one open, numbered per viewer (1st, 2nd, …) with time, IP, location, device.
@@ -150,10 +152,9 @@ Blocks:
 - Pasting the video link into downloader apps (IDM and similar): links expire after 5 minutes, are tied to the
   browser, and need a header only this player sends. Attempts show up under **Flags**.
 - Pulling the whole video quickly: chunks are rate-limited to roughly playback speed. Scrapers get flagged.
-- Removing the watermark in developer tools: it is restored and the attempt is logged.
 
 Does not block (no website can without paid DRM):
-- **Screen recording.** The watermark identifies who recorded. For real blocking you need DRM
+- **Screen recording.** With `WATERMARK=1` the viewer's code on screen identifies who recorded. For real blocking you need DRM
   (Widevine/FairPlay) from a provider such as VdoCipher, Bunny Stream or EZDRM.
 - **Screenshots.** Flags are best-effort hints (Print Screen key, Cmd/Win+Shift shortcuts, a screenshot tool
   stealing focus). Phone screenshots and many desktop ones can't be detected.
