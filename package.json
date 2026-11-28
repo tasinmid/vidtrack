@@ -1,0 +1,28 @@
+{
+  "name": "vidtrack",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Protected single-video player with a detailed viewer analytics dashboard",
+  "scripts": {
+    "build": "vite build",
+    "start": "node --disable-warning=ExperimentalWarning server/index.js",
+    "add-video": "node --disable-warning=ExperimentalWarning scripts/add-video.js",
+    "demo": "vite build && DEMO=1 STORAGE_DIR=storage-demo PORT=3001 node --disable-warning=ExperimentalWarning server/index.js",
+    "dev": "vite build && node --disable-warning=ExperimentalWarning server/index.js"
+  },
+  "engines": { "node": ">=22.13" },
+  "dependencies": {
+    "cookie-parser": "^1.4.7",
+    "express": "^5.1.0",
+    "geoip-lite": "^1.4.10",
+    "ua-parser-js": "^1.0.40"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.5.0",
+    "hls.js": "^1.6.5",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "vite": "^6.3.5"
+  }
+}
